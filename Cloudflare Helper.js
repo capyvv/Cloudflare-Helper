@@ -59,8 +59,9 @@
         .cf-input-group input:focus { border-color: #00C9FF; }
 
         .cf-log-area {
-            height: 150px; overflow-y: auto; background: #111; border: 1px solid #333;
+            min-height: 80px; max-height: 150px; overflow-y: auto; background: #111; border: 1px solid #333;
             padding: 10px; font-size: 12px; margin-top: 15px; white-space: pre-wrap; color: #bbb; border-radius: 6px;
+            flex-shrink: 0;
         }
         .cf-btn {
             padding: 8px 16px; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 13px;
@@ -83,12 +84,10 @@
         .cf-r2-item input { margin-right: 10px; }
         .cf-r2-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #ddd; }
         .cf-r2-meta { color: #666; width: 120px; text-align: right; margin-left: 10px; font-size: 11px; }
-        .cf-r2-preview-box {
-            position: fixed; display: none; z-index: 10001;
-            background: #fff; border: 2px solid #00C9FF; padding: 5px; border-radius: 4px;
-            box-shadow: 0 5px 20px rgba(0,0,0,0.5); max-width: 200px; max-height: 200px;
+        .cf-copy-btn {
+            background: none; border: none; cursor: pointer; font-size: 14px; opacity: 0.5; transition: 0.2s; padding: 0 5px;
         }
-        .cf-r2-preview-box img { max-width: 100%; max-height: 100%; display: block; }
+        .cf-copy-btn:hover { opacity: 1; transform: scale(1.2); }
 
         @keyframes fadeIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
         @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.7; } 100% { opacity: 1; } }
@@ -236,6 +235,10 @@
                     <button id="btn-r2-load-buckets" class="cf-btn cf-btn-primary" style="width:auto;">刷新 Bucket</button>
                     <select id="cf-r2-buckets" style="flex:1;"><option>请加载...</option></select>
                 </div>
+                <div class="cf-input-group" style="display:flex; gap:5px;">
+                    <input type="text" id="cf-r2-domain" placeholder="R2 访问域名 (自动获取或手动输入)" style="font-size:12px; padding:6px; flex:1;">
+                    <button id="btn-r2-detect-domain" class="cf-btn" style="padding:4px 8px; font-size:11px; background:#333;">🔍 检测</button>
+                </div>
                 <div class="cf-r2-browser">
                     <div class="cf-r2-toolbar">
                         <label style="display:flex; align-items:center; color:#ccc; font-size:12px; cursor:pointer; margin-right:10px;">
@@ -257,13 +260,20 @@
 
             <!-- Pages 模块 -->
             <div id="tab-pages" class="cf-section">
-                <div class="cf-input-group"><input type="text" id="cf-pages-info" readonly style="color:#888;" value="自动识别项目 (需在项目详情页)"></div>
+                <div class="cf-input-group" style="display:flex; gap:10px; margin-bottom:10px;">
+                    <input type="text" id="cf-pages-info" readonly style="color:#888; flex:1;" value="自动识别项目 (需在项目详情页)">
+                    <button id="btn-pages-refresh" class="cf-btn cf-btn-primary" style="padding:4px 12px;">🔄 刷新</button>
+                </div>
                 <button id="btn-pages-run" class="cf-btn cf-btn-primary">开始清理历史部署</button>
                 <div id="log-pages" class="cf-log-area">等待开始...</div>
             </div>
 
             <!-- Env 模块 -->
             <div id="tab-env" class="cf-section">
+                <div class="cf-input-group" style="display:flex; gap:10px; margin-bottom:10px;">
+                    <input type="text" id="cf-env-info" readonly style="color:#888; flex:1;" value="自动识别项目 (需在项目详情页)">
+                    <button id="btn-env-refresh" class="cf-btn cf-btn-primary" style="padding:4px 12px;">🔄 刷新</button>
+                </div>
                 <div class="cf-input-group">
                     <select id="cf-env-type" style="margin-bottom:10px;">
                         <option value="production">Production (生产环境)</option>
@@ -274,8 +284,6 @@
                 <textarea id="cf-env-output" style="flex:1; background:#111; color:#0f0; border:1px solid #333; padding:10px; font-family:monospace; font-size:11px;" placeholder="结果显示区域..."></textarea>
             </div>
         </div>
-
-        <div id="cf-r2-preview" class="cf-r2-preview-box"><img src=""></div>
     `;
     document.body.appendChild(panel);
 
@@ -322,15 +330,82 @@
                 const projName = parts[viewIdx + 1];
                 // 排除一些关键字
                 if (projName !== 'settings' && projName !== 'deployments' && currentAccountId) {
-                    document.getElementById('cf-pages-info').value = `${currentAccountId} / ${projName}`;
+                    const infoText = `${currentAccountId} / ${projName}`;
+                    document.getElementById('cf-pages-info').value = infoText;
+                    document.getElementById('cf-env-info').value = infoText;
                     window.cfCurrentPage = { accId: currentAccountId, projName };
                 }
             }
         }
     }
 
+    // 绑定刷新按钮事件
+    document.getElementById('btn-pages-refresh').onclick = () => {
+        detectContext();
+        const info = window.cfCurrentPage;
+        if (info) {
+            showToast(`已更新项目信息: ${info.projName}`, 'success');
+        } else {
+            showToast('未检测到项目信息，请确保在 Pages 详情页', 'warn');
+        }
+    };
+    document.getElementById('btn-env-refresh').onclick = document.getElementById('btn-pages-refresh').onclick;
+
+    // 监听 URL 变化自动刷新 (适用于 SPA 页面切换)
+    let lastUrl = window.location.href;
+    new MutationObserver(() => {
+        const url = window.location.href;
+        if (url !== lastUrl) {
+            lastUrl = url;
+            detectContext();
+        }
+    }).observe(document, {subtree: true, childList: true});
+
     // ================= R2 功能区 =================
     let r2Cursor = null;
+
+    // 自动检测 R2 域名 (r2.dev 或 custom)
+    async function detectR2Domain(bucketName) {
+        const h = getHeaders();
+        if (!h) return;
+
+        try {
+            // 1. 尝试获取 Custom Domains
+            const res = await gmFetch('GET', `https://api.cloudflare.com/client/v4/accounts/${currentAccountId}/r2/buckets/${bucketName}/domains`, h);
+            if (res.ok && res.data.result && res.data.result.domains && res.data.result.domains.length > 0) {
+                const d = res.data.result.domains[0];
+                return `https://${d.domain}`;
+            }
+
+            // 2. 尝试推测 r2.dev (API 通常不直接返回这个，但如果有开启 public access，格式通常固定)
+            // 注：Cloudflare API 实际上很难直接获取 r2.dev 的子域名 hash，除非列出 usage 或其他 hack。
+            // 这里我们尝试从 Bucket 属性中找，或者提示用户。
+            // 暂时只支持 Custom Domain 的自动获取。
+            return null;
+        } catch (e) {
+            console.error(e);
+            return null;
+        }
+    }
+
+    // 绑定检测按钮
+    document.getElementById('btn-r2-detect-domain').onclick = async () => {
+        const bucket = document.getElementById('cf-r2-buckets').value;
+        if (!bucket || bucket === '请加载...') return showToast("请先选择 Bucket", "warn");
+
+        const btn = document.getElementById('btn-r2-detect-domain');
+        btn.textContent = "检测中...";
+
+        const domain = await detectR2Domain(bucket);
+        if (domain) {
+            document.getElementById('cf-r2-domain').value = domain;
+            GM_setValue('cf_r2_domain', domain); // 保存
+            showToast(`已获取域名: ${domain}`, "success");
+        } else {
+            showToast("未检测到绑定域名，请手动输入", "info");
+        }
+        btn.textContent = "🔍 检测";
+    };
 
     // 1. 加载 Buckets
     document.getElementById('btn-r2-load-buckets').onclick = async function () {
@@ -357,6 +432,13 @@
                 sel.appendChild(opt);
             });
             log(logEl, `发现 ${buckets.length} 个 Bucket`, "success");
+
+            // 自动选中第一个并尝试检测域名
+            if(buckets.length > 0) {
+               // 延时一下体验更好
+               setTimeout(() => document.getElementById('btn-r2-detect-domain').click(), 500);
+            }
+
         } catch (e) { log(logEl, e.message, "error"); }
     };
 
@@ -398,14 +480,99 @@
                 return;
             }
 
+            const savedDomain = GM_getValue('cf_r2_domain', '');
+            if (savedDomain) document.getElementById('cf-r2-domain').value = savedDomain;
+            document.getElementById('cf-r2-domain').onchange = function() { GM_setValue('cf_r2_domain', this.value.trim()); };
+
             objects.forEach(obj => {
                 const item = document.createElement('div');
                 item.className = "cf-r2-item";
                 item.innerHTML = `
                     <input type="checkbox" class="cf-r2-chk" value="${obj.key}">
                     <div class="cf-r2-name" title="${obj.key}">${obj.key}</div>
+                    <button class="cf-copy-btn" title="复制链接">🔗</button>
                     <div class="cf-r2-meta">${formatBytes(obj.size)}<br>${new Date(obj.uploaded).toLocaleDateString()}</div>
                 `;
+
+                // 绑定复制按钮事件
+                item.querySelector('.cf-copy-btn').onclick = (e) => {
+                    e.stopPropagation();
+                    const domain = document.getElementById('cf-r2-domain').value;
+                    if (!domain) {
+                        showToast('请先输入或检测 R2 访问域名', 'warn');
+                        return;
+                    }
+                    // 智能拼接 URL: 确保域名和路径之间只有一个斜杠
+                    const cleanDomain = domain.replace(/\/+$/, '');
+                    const cleanKey = obj.key.startsWith('/') ? obj.key : '/' + obj.key;
+                    // 对 key 进行 encodeURI 处理，以支持中文和特殊字符
+                    const url = cleanDomain + encodeURI(cleanKey);
+
+                    GM_setClipboard(url);
+                    showToast('已复制: ' + url, 'success');
+                };
+
+                // 图片预览事件
+                const ext = obj.key.split('.').pop().toLowerCase();
+                if (['jpg', 'png', 'jpeg', 'gif', 'webp', 'svg', 'ico'].includes(ext)) {
+                    item.onmouseenter = (e) => {
+                        const domain = document.getElementById('cf-r2-domain').value;
+                        if (!domain) return;
+
+                        let src = domain.endsWith('/') ? domain + obj.key : domain + '/' + obj.key;
+                        const box = document.getElementById('cf-r2-preview');
+
+                        // 预加载图片
+                        const img = new Image();
+                        img.src = src;
+                        img.onload = () => {
+                            box.innerHTML = '';
+                            img.style.maxWidth = '200px';
+                            img.style.maxHeight = '200px';
+                            img.style.display = 'block';
+                            box.appendChild(img);
+                            box.style.display = 'block';
+
+                            // 智能定位：避免超出屏幕右侧和底部
+                            const rect = box.getBoundingClientRect();
+                            let left = e.clientX + 20;
+                            let top = e.clientY + 10;
+
+                            if (left + rect.width > window.innerWidth) {
+                                left = e.clientX - rect.width - 20;
+                            }
+                            if (top + rect.height > window.innerHeight) {
+                                top = window.innerHeight - rect.height - 10;
+                            }
+
+                            box.style.left = left + 'px';
+                            box.style.top = top + 'px';
+                        };
+                        img.onerror = () => {
+                            // 加载失败时不显示预览框，或者显示错误占位
+                            // box.style.display = 'none';
+                        };
+                    };
+                    item.onmousemove = (e) => {
+                        const box = document.getElementById('cf-r2-preview');
+                        if (box.style.display === 'block') {
+                             const rect = box.getBoundingClientRect();
+                             let left = e.clientX + 20;
+                             let top = e.clientY + 10;
+
+                             if (left + 220 > window.innerWidth) left = e.clientX - 230; // 简单防溢出
+                             if (top + 220 > window.innerHeight) top = window.innerHeight - 230;
+
+                             box.style.left = left + 'px';
+                             box.style.top = top + 'px';
+                        }
+                    };
+                    item.onmouseleave = () => {
+                        const box = document.getElementById('cf-r2-preview');
+                        box.style.display = 'none';
+                        box.innerHTML = ''; // 清空内容
+                    };
+                }
                 listEl.appendChild(item);
             });
 
