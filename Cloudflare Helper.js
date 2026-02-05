@@ -216,7 +216,7 @@
     panel.id = 'cf-tools-panel';
     panel.innerHTML = `
         <div class="cf-header">
-            <span>🚀 Cloudflare 瑞士军刀 v4.2 (Pro)</span>
+            <span>🚀 Cloudflare Helper 1.0</span>
             <span id="cf-close" style="cursor:pointer; opacity:0.7;">✕</span>
         </div>
         <div class="cf-tabs">
