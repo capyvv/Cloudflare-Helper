@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         Cloudflare 瑞士军刀 (CF Swiss Army Knife)
+// @name         Cloudflare Helper
 // @namespace    http://tampermonkey.net/
 // @version      1.0
 // @license      GPL
@@ -105,6 +105,7 @@
         .cf-toast-success { background: rgba(16, 185, 129, 0.9); }
         .cf-toast-error { background: rgba(239, 68, 68, 0.9); }
         .cf-toast-info { background: rgba(59, 130, 246, 0.9); }
+        .cf-toast-warn { background: rgba(245, 158, 11, 0.9); }
 
         /* Confirm Modal */
         .cf-modal-overlay {
@@ -139,7 +140,7 @@
     function showToast(msg, type = 'info') {
         const toast = document.createElement('div');
         toast.className = `cf-toast cf-toast-${type}`;
-        toast.innerHTML = `<span>${type === 'success' ? '✅' : type === 'error' ? '❌' : 'ℹ️'}</span><span>${msg}</span>`;
+        toast.innerHTML = `<span>${type === 'success' ? '✅' : type === 'error' ? '❌' : type === 'warn' ? '⚠️' : 'ℹ️'}</span><span>${msg}</span>`;
         document.body.appendChild(toast);
         setTimeout(() => {
             toast.style.opacity = '0';
@@ -157,7 +158,7 @@
                 <p>${msg}</p>
                 <div class="cf-modal-actions">
                     <button class="cf-modal-btn cf-modal-cancel">取消</button>
-                    <button class="cf-modal-btn cf-modal-confirm">确定删除</button>
+                    <button class="cf-modal-btn cf-modal-confirm">确定</button>
                 </div>
             </div>
         `;
@@ -169,7 +170,7 @@
             close();
             onConfirm();
         };
-        overlay.onclick = (e) => { if(e.target === overlay) close(); };
+        overlay.onclick = (e) => { if (e.target === overlay) close(); };
     }
 
     function gmFetch(method, url, headers, body = null) {
@@ -215,7 +216,7 @@
     panel.id = 'cf-tools-panel';
     panel.innerHTML = `
         <div class="cf-header">
-            <span>🚀 Cloudflare 瑞士军刀 v4.1 (Pro)</span>
+            <span>🚀 Cloudflare 瑞士军刀 v4.2 (Pro)</span>
             <span id="cf-close" style="cursor:pointer; opacity:0.7;">✕</span>
         </div>
         <div class="cf-tabs">
@@ -334,7 +335,10 @@
     // 1. 加载 Buckets
     document.getElementById('btn-r2-load-buckets').onclick = async function () {
         const h = getHeaders(); if (!h) return;
-        if (!currentAccountId) currentAccountId = prompt("请先输入 Account ID (URL中可见):");
+        if (!currentAccountId) {
+            showConfirm('输入 Account ID', '请输入您的 Account ID (可在 URL 中找到)', () => { });
+            return;
+        }
 
         const logEl = document.getElementById('log-r2');
         log(logEl, "加载 Buckets...", "info");
@@ -363,7 +367,7 @@
     async function loadR2Files(append) {
         const h = getHeaders(); if (!h) return;
         const bucket = document.getElementById('cf-r2-buckets').value;
-        if (!bucket) return showToast("请选择 Bucket", "warn");
+        if (!bucket || bucket === '请加载...') return showToast("请先加载并选择 Bucket", "warn");
 
         const logEl = document.getElementById('log-r2');
         const listEl = document.getElementById('cf-r2-list');
@@ -372,7 +376,6 @@
         if (!append) {
             listEl.innerHTML = "加载中...";
             r2Cursor = null;
-            // 重置全选按钮
             document.getElementById('cf-r2-select-all').checked = false;
         } else {
             btnMore.textContent = "加载中...";
@@ -403,21 +406,11 @@
                     <div class="cf-r2-name" title="${obj.key}">${obj.key}</div>
                     <div class="cf-r2-meta">${formatBytes(obj.size)}<br>${new Date(obj.uploaded).toLocaleDateString()}</div>
                 `;
-                // 图片预览事件
-                const ext = obj.key.split('.').pop().toLowerCase();
-                if (['jpg', 'png', 'jpeg', 'gif', 'webp'].includes(ext)) {
-                    item.onmouseenter = (e) => {
-                        const box = document.getElementById('cf-r2-preview');
-                    };
-                    item.onmouseleave = () => { document.getElementById('cf-r2-preview').style.display = 'none'; };
-                }
                 listEl.appendChild(item);
             });
 
-            // 绑定 Checkbox 事件
             bindCheckboxEvents();
 
-            // 分页
             if (r2Cursor) {
                 btnMore.style.display = "block";
                 btnMore.textContent = "加载更多...";
@@ -455,7 +448,6 @@
         } else {
             delBtn.style.display = "none";
         }
-        // 更新全选框状态 (如果手动取消了一个，全选框应该取消)
         const all = document.querySelectorAll('.cf-r2-chk');
         if (all.length > 0 && count === all.length) {
             document.getElementById('cf-r2-select-all').checked = true;
@@ -470,7 +462,7 @@
         const checks = document.querySelectorAll('.cf-r2-chk:checked');
         if (!checks.length) return;
 
-        showConfirm('确认删除', `⚠️ 确定永久删除选中的 ${checks.length} 个文件? 此操作不可恢复！`, async () => {
+        showConfirm('确认删除', `⚠️ 确定永久删除选中的 ${checks.length} 个文件?\n此操作不可恢复！`, async () => {
             const h = getHeaders();
             const logEl = document.getElementById('log-r2');
 
@@ -493,7 +485,7 @@
         });
     };
 
-    // ================= Pages 清理逻辑 (复用自 v3.2) =================
+    // ================= Pages 清理逻辑 =================
     let pagesRunning = false;
     let pagesShouldStop = false;
 
@@ -530,6 +522,7 @@
                 const list = res.data.result;
                 if (!list || list.length === 0) {
                     log(logEl, '✅ 全部清理完成！', 'success');
+                    showToast('Pages 部署清理完成', 'success');
                     break;
                 }
 
@@ -544,7 +537,7 @@
                         log(logEl, '⏳ API限速，暂停 5 秒...', 'warn');
                         await new Promise(r => setTimeout(r, 5000));
                     } else {
-                        log(logEl, `删除失败 ${dep.status}`, 'error');
+                        log(logEl, `删除失败 ${del.status}`, 'error');
                     }
                     await new Promise(r => setTimeout(r, 200));
                 }
@@ -558,7 +551,7 @@
         btn.className = 'cf-btn cf-btn-primary';
     };
 
-    // ================= Env 导出逻辑 (复用自 v3.2) =================
+    // ================= Env 导出逻辑 =================
     document.getElementById('btn-env-get').onclick = async function () {
         const h = getHeaders();
         const info = window.cfCurrentPage;
@@ -581,7 +574,7 @@
             }
             out.value = text;
             GM_setClipboard(text);
-            showToast('✅ 环境变量已复制到剪贴板！', 'success');
+            showToast('环境变量已复制到剪贴板', 'success');
         } catch (e) { out.value = '获取失败: ' + e.message; }
     };
 
