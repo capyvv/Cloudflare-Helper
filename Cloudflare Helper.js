@@ -1,15 +1,15 @@
 // ==UserScript==
 // @name         Cloudflare 瑞士军刀 (CF Swiss Army Knife)
 // @namespace    http://tampermonkey.net/
-// @version      4.0
-// @description  (R2版) Cloudflare 增强工具：Pages清理 + 环境导出 + DNS管理 + R2文件管理 + WAF/Cache
-// @author       Antigravity
+// @version      1.0
+// @license      GPL
+// @description  Cloudflare 增强工具：Pages清理 + 环境导出 + DNS管理 + R2文件管理 + WAF/Cache
+// @author       Atom
 // @match        https://dash.cloudflare.com/*
 // @connect      api.cloudflare.com
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_setClipboard
-// @grant        GM_registerMenuCommand
 // @grant        GM_xmlhttpRequest
 // ==/UserScript==
 
@@ -28,7 +28,7 @@
         }
         #cf-tools-btn:hover { transform: scale(1.1) rotate(180deg); }
         #cf-tools-panel {
-            position: fixed; bottom: 90px; right: 20px; width: 600px; /* 宽一点适配 R2 列表 */
+            position: fixed; bottom: 90px; right: 20px; width: 600px;
             background: #1a1a1a; color: #e0e0e0; border: 1px solid #333; border-radius: 12px;
             z-index: 10000; padding: 0; box-shadow: 0 20px 50px rgba(0,0,0,0.6);
             display: none; font-family: 'Inter', system-ui, sans-serif; overflow: hidden;
@@ -92,6 +92,43 @@
 
         @keyframes fadeIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
         @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.7; } 100% { opacity: 1; } }
+        @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+
+        /* Toast */
+        .cf-toast {
+            position: fixed; top: 20px; right: 20px; z-index: 20000;
+            padding: 12px 20px; border-radius: 8px; font-size: 13px; color: white;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.4); animation: slideIn 0.3s;
+            display: flex; align-items: center; gap: 10px; min-width: 250px;
+            backdrop-filter: blur(10px); border: 1px solid rgba(255,255,255,0.1);
+        }
+        .cf-toast-success { background: rgba(16, 185, 129, 0.9); }
+        .cf-toast-error { background: rgba(239, 68, 68, 0.9); }
+        .cf-toast-info { background: rgba(59, 130, 246, 0.9); }
+
+        /* Confirm Modal */
+        .cf-modal-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.6); z-index: 20000;
+            display: flex; align-items: center; justify-content: center;
+            backdrop-filter: blur(3px); animation: fadeIn 0.2s;
+        }
+        .cf-modal {
+            background: #1a1a1a; border: 1px solid #333; width: 320px;
+            border-radius: 12px; padding: 20px; box-shadow: 0 20px 50px rgba(0,0,0,0.7);
+            text-align: center; color: #e0e0e0; font-family: 'Inter', system-ui, sans-serif;
+        }
+        .cf-modal h3 { margin: 0 0 10px 0; font-size: 16px; color: white; }
+        .cf-modal p { margin: 0 0 20px 0; font-size: 13px; color: #aaa; line-height: 1.5; }
+        .cf-modal-actions { display: flex; gap: 10px; justify-content: center; }
+        .cf-modal-btn {
+            flex: 1; padding: 10px; border-radius: 6px; border: none; cursor: pointer;
+            font-weight: 600; font-size: 13px; transition: 0.2s;
+        }
+        .cf-modal-confirm { background: #ef4444; color: white; }
+        .cf-modal-confirm:hover { background: #dc2626; }
+        .cf-modal-cancel { background: #333; color: #ccc; }
+        .cf-modal-cancel:hover { background: #444; }
     `;
 
     const style = document.createElement('style');
@@ -99,6 +136,42 @@
     document.head.appendChild(style);
 
     // ================= 核心工具函数 =================
+    function showToast(msg, type = 'info') {
+        const toast = document.createElement('div');
+        toast.className = `cf-toast cf-toast-${type}`;
+        toast.innerHTML = `<span>${type === 'success' ? '✅' : type === 'error' ? '❌' : 'ℹ️'}</span><span>${msg}</span>`;
+        document.body.appendChild(toast);
+        setTimeout(() => {
+            toast.style.opacity = '0';
+            toast.style.transform = 'translateX(100%)';
+            setTimeout(() => toast.remove(), 300);
+        }, 3000);
+    }
+
+    function showConfirm(title, msg, onConfirm) {
+        const overlay = document.createElement('div');
+        overlay.className = 'cf-modal-overlay';
+        overlay.innerHTML = `
+            <div class="cf-modal">
+                <h3>${title}</h3>
+                <p>${msg}</p>
+                <div class="cf-modal-actions">
+                    <button class="cf-modal-btn cf-modal-cancel">取消</button>
+                    <button class="cf-modal-btn cf-modal-confirm">确定删除</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(overlay);
+
+        const close = () => { overlay.style.opacity = '0'; setTimeout(() => overlay.remove(), 200); };
+        overlay.querySelector('.cf-modal-cancel').onclick = close;
+        overlay.querySelector('.cf-modal-confirm').onclick = () => {
+            close();
+            onConfirm();
+        };
+        overlay.onclick = (e) => { if(e.target === overlay) close(); };
+    }
+
     function gmFetch(method, url, headers, body = null) {
         return new Promise((resolve, reject) => {
             GM_xmlhttpRequest({
@@ -114,7 +187,6 @@
         });
     }
 
-    // 格式化字节
     function formatBytes(bytes, decimals = 2) {
         if (!+bytes) return '0 B';
         const k = 1024;
@@ -136,26 +208,25 @@
     // ================= UI构建 =================
     const btn = document.createElement('div');
     btn.id = 'cf-tools-btn';
-    btn.innerHTML = '🪣'; // 桶图标
+    btn.innerHTML = '🪣';
     document.body.appendChild(btn);
 
     const panel = document.createElement('div');
     panel.id = 'cf-tools-panel';
     panel.innerHTML = `
         <div class="cf-header">
-            <span>🚀 Cloudflare 瑞士军刀 v4.0 (R2版)</span>
+            <span>🚀 Cloudflare 瑞士军刀 v4.1 (Pro)</span>
             <span id="cf-close" style="cursor:pointer; opacity:0.7;">✕</span>
         </div>
         <div class="cf-tabs">
             <div class="cf-tab active" data-tab="r2">R2 管理</div>
             <div class="cf-tab" data-tab="pages">Pages清理</div>
             <div class="cf-tab" data-tab="env">环境导出</div>
-            <div class="cf-tab" data-tab="dns">DNS/Cache</div>
         </div>
 
         <div class="cf-content">
             <div class="cf-input-group" style="margin-bottom:15px;">
-                <input type="password" id="cf-api-token" placeholder="API Token (需 R2:Edit 权限)">
+                <input type="password" id="cf-api-token" placeholder="API Token (需 R2:Edit, Pages:Edit 权限)">
             </div>
 
             <!-- R2 模块 -->
@@ -166,8 +237,11 @@
                 </div>
                 <div class="cf-r2-browser">
                     <div class="cf-r2-toolbar">
-                        <button id="btn-r2-load-files" class="cf-btn cf-btn-success" style="padding:4px 10px;">📂 加载文件</button>
-                        <button id="btn-r2-delete" class="cf-btn cf-btn-stop" style="display:none; padding:4px 10px;">🗑️ 删除选中</button>
+                        <label style="display:flex; align-items:center; color:#ccc; font-size:12px; cursor:pointer; margin-right:10px;">
+                            <input type="checkbox" id="cf-r2-select-all" style="margin-right:5px;"> 全选
+                        </label>
+                        <button id="btn-r2-load-files" class="cf-btn cf-btn-success" style="padding:4px 10px;">📂 加载</button>
+                        <button id="btn-r2-delete" class="cf-btn cf-btn-stop" style="display:none; padding:4px 10px;">🗑️ 删除</button>
                         <span id="cf-r2-count" style="margin-left:auto; color:#666; font-size:11px;">0 items</span>
                     </div>
                     <div id="cf-r2-list" class="cf-r2-list">
@@ -182,22 +256,21 @@
 
             <!-- Pages 模块 -->
             <div id="tab-pages" class="cf-section">
-                <div class="cf-input-group"><input type="text" id="cf-pages-info" readonly style="color:#888;" value="自动识别项目"></div>
-                <button id="btn-pages-run" class="cf-btn cf-btn-primary">开始清理部署历史</button>
+                <div class="cf-input-group"><input type="text" id="cf-pages-info" readonly style="color:#888;" value="自动识别项目 (需在项目详情页)"></div>
+                <button id="btn-pages-run" class="cf-btn cf-btn-primary">开始清理历史部署</button>
                 <div id="log-pages" class="cf-log-area">等待开始...</div>
             </div>
 
             <!-- Env 模块 -->
             <div id="tab-env" class="cf-section">
-                <select id="cf-env-type" style="margin-bottom:10px;"><option value="production">Production</option><option value="preview">Preview</option></select>
-                <button id="btn-env-get" class="cf-btn cf-btn-success">复制 .env配置</button>
-            </div>
-
-            <!-- DNS/Cache 模块 -->
-            <div id="tab-dns" class="cf-section">
-                <input type="text" id="cf-zone-id" placeholder="Zone ID" style="margin-bottom:10px;">
-                <button id="btn-cache-run" class="cf-btn cf-btn-primary">清理全站缓存</button>
-                <div id="log-dns" class="cf-log-area" style="height:100px;"></div>
+                <div class="cf-input-group">
+                    <select id="cf-env-type" style="margin-bottom:10px;">
+                        <option value="production">Production (生产环境)</option>
+                        <option value="preview">Preview (预览环境)</option>
+                    </select>
+                    <button id="btn-env-get" class="cf-btn cf-btn-success" style="width:100%">获取 .env 并复制</button>
+                </div>
+                <textarea id="cf-env-output" style="flex:1; background:#111; color:#0f0; border:1px solid #333; padding:10px; font-family:monospace; font-size:11px;" placeholder="结果显示区域..."></textarea>
             </div>
         </div>
 
@@ -225,7 +298,7 @@
 
     function getHeaders() {
         const t = document.getElementById('cf-api-token').value;
-        if (!t) { alert("请先填写 API Token"); return null; }
+        if (!t) { showToast("请先填写 API Token", "error"); return null; }
         return { "Authorization": "Bearer " + t, "Content-Type": "application/json" };
     }
 
@@ -234,17 +307,23 @@
     function detectContext() {
         const url = window.location.href;
         const parts = url.split('/');
-        // 尝试获取 Account ID
+
+        // Account ID
         const dashIdx = parts.indexOf('dash.cloudflare.com');
         if (dashIdx > -1) {
             currentAccountId = parts[dashIdx + 1];
         }
 
-        if (url.includes('/pages/view/')) {
-            const projName = parts[parts.indexOf('view') + 1];
-            if (currentAccountId && projName) {
-                document.getElementById('cf-pages-info').value = `${currentAccountId} / ${projName}`;
-                window.cfCurrentPage = { accId: currentAccountId, projName };
+        // Pages Info
+        if (url.includes('pages')) {
+            const viewIdx = parts.indexOf('view');
+            if (viewIdx > -1 && parts[viewIdx + 1]) {
+                const projName = parts[viewIdx + 1];
+                // 排除一些关键字
+                if (projName !== 'settings' && projName !== 'deployments' && currentAccountId) {
+                    document.getElementById('cf-pages-info').value = `${currentAccountId} / ${projName}`;
+                    window.cfCurrentPage = { accId: currentAccountId, projName };
+                }
             }
         }
     }
@@ -264,13 +343,13 @@
             const res = await gmFetch('GET', `https://api.cloudflare.com/client/v4/accounts/${currentAccountId}/r2/buckets`, h);
             if (!res.ok) throw new Error("加载失败: " + res.status);
 
-            const buckets = res.data.result.buckets || res.data.result; // API格式可能变动
+            const buckets = res.data.result.buckets || res.data.result;
             const sel = document.getElementById('cf-r2-buckets');
             sel.innerHTML = "";
             buckets.forEach(b => {
                 const opt = document.createElement('option');
                 opt.value = b.name;
-                opt.textContent = `${b.name} (${b.creation_date.substring(0, 10)})`;
+                opt.textContent = `${b.name}`;
                 sel.appendChild(opt);
             });
             log(logEl, `发现 ${buckets.length} 个 Bucket`, "success");
@@ -284,7 +363,7 @@
     async function loadR2Files(append) {
         const h = getHeaders(); if (!h) return;
         const bucket = document.getElementById('cf-r2-buckets').value;
-        if (!bucket) return alert("请选择 Bucket");
+        if (!bucket) return showToast("请选择 Bucket", "warn");
 
         const logEl = document.getElementById('log-r2');
         const listEl = document.getElementById('cf-r2-list');
@@ -293,6 +372,8 @@
         if (!append) {
             listEl.innerHTML = "加载中...";
             r2Cursor = null;
+            // 重置全选按钮
+            document.getElementById('cf-r2-select-all').checked = false;
         } else {
             btnMore.textContent = "加载中...";
         }
@@ -304,7 +385,7 @@
             const res = await gmFetch('GET', url, h);
             if (!res.ok) throw new Error("API Error");
 
-            const objects = res.data.result.objects || res.data.result; // API struct check
+            const objects = res.data.result.objects || res.data.result;
             r2Cursor = res.data.result_info?.cursor;
 
             if (!append) listEl.innerHTML = "";
@@ -327,20 +408,16 @@
                 if (['jpg', 'png', 'jpeg', 'gif', 'webp'].includes(ext)) {
                     item.onmouseenter = (e) => {
                         const box = document.getElementById('cf-r2-preview');
-                        // 这是一个Hack，我们没有 Public URL，但 Dashboard 有时候有 Preview API?
-                        // 实际上没有简单办法，除非用户配置了 Domain。
-                        // 我们只能显示占位，或者如果用户有配置 Public access，可以尝试猜测
-                        // box.style.display = 'block'; box.style.left = (e.clientX+20)+'px'; box.style.top = e.clientY+'px';
                     };
                     item.onmouseleave = () => { document.getElementById('cf-r2-preview').style.display = 'none'; };
                 }
                 listEl.appendChild(item);
             });
 
-            // 绑定选择事件
-            itemCheckboxBind();
+            // 绑定 Checkbox 事件
+            bindCheckboxEvents();
 
-            // 分页处理
+            // 分页
             if (r2Cursor) {
                 btnMore.style.display = "block";
                 btnMore.textContent = "加载更多...";
@@ -354,20 +431,37 @@
         } catch (e) { log(logEl, e.message, "error"); }
     }
 
-    function itemCheckboxBind() {
-        // 绑定 Checkbox 联动删除按钮
-        document.querySelectorAll('.cf-r2-chk').forEach(c => {
-            c.onchange = () => {
-                const count = document.querySelectorAll('.cf-r2-chk:checked').length;
-                const delBtn = document.getElementById('btn-r2-delete');
-                if (count > 0) {
-                    delBtn.style.display = "block";
-                    delBtn.textContent = `🗑️ 删除选中 (${count})`;
-                } else {
-                    delBtn.style.display = "none";
-                }
-            }
+    // 全选逻辑
+    document.getElementById('cf-r2-select-all').onchange = function () {
+        const checked = this.checked;
+        document.querySelectorAll('.cf-r2-chk').forEach(chk => {
+            chk.checked = checked;
         });
+        updateDeleteBtn();
+    };
+
+    function bindCheckboxEvents() {
+        document.querySelectorAll('.cf-r2-chk').forEach(c => {
+            c.onchange = updateDeleteBtn;
+        });
+    }
+
+    function updateDeleteBtn() {
+        const count = document.querySelectorAll('.cf-r2-chk:checked').length;
+        const delBtn = document.getElementById('btn-r2-delete');
+        if (count > 0) {
+            delBtn.style.display = "block";
+            delBtn.textContent = `🗑️ 删除 (${count})`;
+        } else {
+            delBtn.style.display = "none";
+        }
+        // 更新全选框状态 (如果手动取消了一个，全选框应该取消)
+        const all = document.querySelectorAll('.cf-r2-chk');
+        if (all.length > 0 && count === all.length) {
+            document.getElementById('cf-r2-select-all').checked = true;
+        } else {
+            document.getElementById('cf-r2-select-all').checked = false;
+        }
     }
 
     // 3. 删除文件
@@ -375,53 +469,120 @@
         const bucket = document.getElementById('cf-r2-buckets').value;
         const checks = document.querySelectorAll('.cf-r2-chk:checked');
         if (!checks.length) return;
-        if (!confirm(`⚠️ 确定永久删除选中的 ${checks.length} 个文件?`)) return;
+
+        showConfirm('确认删除', `⚠️ 确定永久删除选中的 ${checks.length} 个文件? 此操作不可恢复！`, async () => {
+            const h = getHeaders();
+            const logEl = document.getElementById('log-r2');
+
+            log(logEl, "开始删除...");
+            for (let chk of checks) {
+                const key = chk.value;
+                const url = `https://api.cloudflare.com/client/v4/accounts/${currentAccountId}/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`;
+                const res = await gmFetch('DELETE', url, h);
+                if (res.ok) {
+                    chk.parentElement.remove();
+                    log(logEl, `已删除 ${key}`, "success");
+                } else {
+                    log(logEl, `删除失败 ${key}`, "error");
+                }
+                await new Promise(r => setTimeout(r, 100));
+            }
+            updateDeleteBtn();
+            document.getElementById('cf-r2-count').textContent = `${document.querySelectorAll('.cf-r2-chk').length} items`;
+            showToast("删除操作完成", "success");
+        });
+    };
+
+    // ================= Pages 清理逻辑 (复用自 v3.2) =================
+    let pagesRunning = false;
+    let pagesShouldStop = false;
+
+    document.getElementById('btn-pages-run').onclick = async function () {
+        const logEl = document.getElementById('log-pages');
+        const btn = this;
+
+        if (pagesRunning) {
+            pagesShouldStop = true;
+            log(logEl, '🛑 正在停止中...', 'warn');
+            btn.textContent = '正在停止...';
+            return;
+        }
 
         const h = getHeaders();
-        const logEl = document.getElementById('log-r2');
+        const info = window.cfCurrentPage;
+        if (!h || !info) return log(logEl, '❌ 未检测到 Pages 项目信息', 'error');
 
-        log(logEl, "开始删除...");
-        for (let chk of checks) {
-            const key = chk.value;
-            // object key 必须 encode
-            const url = `https://api.cloudflare.com/client/v4/accounts/${currentAccountId}/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`;
-            const res = await gmFetch('DELETE', url, h);
-            if (res.ok) {
-                chk.parentElement.remove();
-                log(logEl, `已删除 ${key}`, "success");
-            } else {
-                log(logEl, `删除失败 ${key}`, "error");
-            }
-            // 避免并发过高
-            await new Promise(r => setTimeout(r, 100)); // R2 删除限制较松，但保持礼貌
-        }
-        document.getElementById('btn-r2-delete').style.display = "none";
-    };
+        pagesRunning = true;
+        pagesShouldStop = false;
+        btn.textContent = '⏹ 停止清理';
+        btn.className = 'cf-btn cf-btn-stop';
 
-    // ================= 复用其他模块逻辑 (简略版) =================
-    // Pages
-    let pagesRun = false;
-    document.getElementById('btn-pages-run').onclick = async function () {
-        if (pagesRun) return;
-        const h = getHeaders(); const info = window.cfCurrentPage;
-        if (!h || !info) return;
-        pagesRun = true; this.textContent = "运行中...";
-        // ... (同上个版本逻辑，略，保证核心功能完整) ...
-        // 为节省长度，此处假设您保留了之前的 pages 清理逻辑，或者需要我补全？
-        // 补全清理核心:
         const url = `https://api.cloudflare.com/client/v4/accounts/${info.accId}/pages/projects/${info.projName}/deployments`;
-        const res = await gmFetch('GET', url + '?per_page=10', h);
-        if (res.ok && res.data.result.length) {
-            alert("演示版: 成功连接 API，点击确定开始删除列表第一项...");
-            // 实际代码建议复用 v3.2 的完整循环
+
+        try {
+            log(logEl, '🚀 任务开始', 'info');
+            while (!pagesShouldStop) {
+                log(logEl, '正在获取部署列表...');
+                const res = await gmFetch('GET', `${url}?per_page=25&sort_by=created_on&sort_order=asc`, h);
+
+                if (!res.ok) throw new Error('API Error: ' + res.status);
+
+                const list = res.data.result;
+                if (!list || list.length === 0) {
+                    log(logEl, '✅ 全部清理完成！', 'success');
+                    break;
+                }
+
+                log(logEl, `发现 ${list.length} 个旧部署，开始删除...`);
+                for (let dep of list) {
+                    if (pagesShouldStop) { log(logEl, '⚠️ 已终止。', 'warn'); break; }
+
+                    const del = await gmFetch('DELETE', `${url}/${dep.id}`, h);
+                    if (del.ok) {
+                        log(logEl, `已删除 ${dep.id.substring(0, 8)}`, 'success');
+                    } else if (del.status === 429) {
+                        log(logEl, '⏳ API限速，暂停 5 秒...', 'warn');
+                        await new Promise(r => setTimeout(r, 5000));
+                    } else {
+                        log(logEl, `删除失败 ${dep.status}`, 'error');
+                    }
+                    await new Promise(r => setTimeout(r, 200));
+                }
+            }
+        } catch (e) {
+            log(logEl, e.message, 'error');
         }
-        pagesRun = false; this.textContent = "开始清理";
+
+        pagesRunning = false;
+        btn.textContent = '开始清理部署历史';
+        btn.className = 'cf-btn cf-btn-primary';
     };
 
-    // Env
-    document.getElementById('btn-env-get').onclick = async () => {
-        // 复用 v3.2 逻辑
-        alert("请参考 v3.2 Env 代码");
+    // ================= Env 导出逻辑 (复用自 v3.2) =================
+    document.getElementById('btn-env-get').onclick = async function () {
+        const h = getHeaders();
+        const info = window.cfCurrentPage;
+        const envType = document.getElementById('cf-env-type').value;
+        const out = document.getElementById('cf-env-output');
+
+        if (!h || !info) { out.value = '❌ 错误: 请先进入 Pages 项目详情页'; return; }
+
+        out.value = '正在获取...';
+        const url = `https://api.cloudflare.com/client/v4/accounts/${info.accId}/pages/projects/${info.projName}`;
+
+        try {
+            const res = await gmFetch('GET', url, h);
+            if (!res.ok) throw new Error('API Error');
+
+            const vars = res.data.result.deployment_configs?.[envType]?.env_vars || {};
+            let text = `# Exported from Cloudflare Pages [${envType}]\n`;
+            for (let [key, val] of Object.entries(vars)) {
+                text += `${key}=${val.value}\n`;
+            }
+            out.value = text;
+            GM_setClipboard(text);
+            showToast('✅ 环境变量已复制到剪贴板！', 'success');
+        } catch (e) { out.value = '获取失败: ' + e.message; }
     };
 
 })();
